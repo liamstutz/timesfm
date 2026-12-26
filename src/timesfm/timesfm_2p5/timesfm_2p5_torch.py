@@ -174,10 +174,15 @@ class TimesFM_2p5_200M_torch_module(nn.Module):
         revin(normed_outputs, context_mu, context_sigma, reverse=True),
         (batch_size, -1, self.o, self.q),
       )
-      renormed_quantile_spread = torch.reshape(
-        revin(normed_quantile_spread, context_mu, context_sigma, reverse=True),
-        (batch_size, -1, self.os, self.q),
-      )[:, -1, ...]
+      # Only the last patch supplies the forecast spread. Selecting it first
+      # avoids keeping a view of the entire renormalized history.
+      renormed_quantile_spread = revin(
+        normed_quantile_spread[:, -1],
+        context_mu[:, -1],
+        context_sigma[:, -1],
+        reverse=True,
+      ).reshape(batch_size, self.os, self.q)
+      del normed_quantile_spread
 
       # Autogressive decode
       ar_outputs = []
