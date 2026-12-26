@@ -143,6 +143,8 @@ class TimesFM_2p5_200M_torch_module(nn.Module):
       context_mu = torch.stack(patch_mu, dim=1)
       context_sigma = torch.stack(patch_sigma, dim=1)
 
+      # Prefill can attend directly to its own keys and values when no
+      # autoregressive step will consume them.
       decode_caches = [
         util.DecodeCache(
           next_index=torch.zeros(batch_size, dtype=torch.int32, device=inputs.device),
@@ -163,7 +165,7 @@ class TimesFM_2p5_200M_torch_module(nn.Module):
           ),
         )
         for _ in range(self.x)
-      ]
+      ] if num_decode_steps > 0 else None
 
       normed_inputs = revin(patched_inputs, context_mu, context_sigma, reverse=False)
       normed_inputs = torch.where(patched_masks, 0.0, normed_inputs)
