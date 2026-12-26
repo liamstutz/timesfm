@@ -89,3 +89,37 @@ class TestForecastDoesNotMutateInputs:
     model = _StubTimesFM(global_batch_size=4, horizon=8)
     point, _ = model.forecast(horizon=8, inputs=tuple(_series() for _ in range(3)))
     assert point.shape == (3, 8)
+
+
+class TestForecastContext:
+
+  def test_long_history_does_not_retain_discarded_prefix(self):
+    model = _StubTimesFM(global_batch_size=1, horizon=8)
+    history = _series(4096)
+    history[-3] = np.nan
+    original = history.copy()
+
+    def decode(h, values, masks):
+      window = values[0]
+      expected = timesfm_2p5_base.linear_interpolation(original.copy())[-64:]
+      np.testing.assert_array_equal(window, expected)
+      assert not masks[0].any()
+      assert window.base is None or window.base.size <= 64
+      return np.zeros((1, h)), np.zeros((1, h, 10))
+
+    model.compiled_decode = decode
+    model.forecast(horizon=8, inputs=[history])
+    np.testing.assert_array_equal(history, original)
+
+  def test_interpolation_uses_observation_before_context(self):
+    model = _StubTimesFM(global_batch_size=1, horizon=8)
+    history = np.arange(128, dtype=np.float32)
+    history[62:67] = np.nan
+
+    def decode(h, values, masks):
+      np.testing.assert_array_equal(values[0], np.arange(64, 128))
+      assert not masks[0].any()
+      return np.zeros((1, h)), np.zeros((1, h, 10))
+
+    model.compiled_decode = decode
+    model.forecast(horizon=8, inputs=[history])

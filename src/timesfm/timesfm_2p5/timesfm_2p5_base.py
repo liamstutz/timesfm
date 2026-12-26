@@ -177,6 +177,15 @@ class TimesFM_2p5:
     masks = []
     idx = 0
     for each_input in inputs:
+      # A missing first sample may need a left interpolation anchor from
+      # the discarded history. Otherwise only copy and scan the visible tail.
+      if (
+        isinstance(each_input, np.ndarray)
+        and each_input.ndim == 1
+        and len(each_input) > context > 0
+        and not np.isnan(each_input[-context])
+      ):
+        each_input = each_input[-context:]
       value = linear_interpolation(strip_leading_nans(np.array(each_input)))
       if (w := len(value)) >= context:
         value = value[-context:]
