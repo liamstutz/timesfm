@@ -90,6 +90,8 @@ class TimesFM_2p5_200M_torch_module(nn.Module):
     inputs: torch.Tensor,
     masks: torch.Tensor,
     decode_caches: list[util.DecodeCache] | None = None,
+    *,
+    project_quantiles: bool = True,
   ):
     tokenizer_inputs = torch.cat([inputs, masks.to(inputs.dtype)], dim=-1)
     input_embeddings = self.tokenizer(tokenizer_inputs)
@@ -105,7 +107,10 @@ class TimesFM_2p5_200M_torch_module(nn.Module):
       )
       new_decode_caches.append(new_cache)
     output_ts = self.output_projection_point(output_embeddings)
-    output_quantile_spread = self.output_projection_quantiles(output_embeddings)
+    output_quantile_spread = (
+      self.output_projection_quantiles(output_embeddings)
+      if project_quantiles else None
+    )
 
     return (
       input_embeddings,
@@ -114,8 +119,8 @@ class TimesFM_2p5_200M_torch_module(nn.Module):
       output_quantile_spread,
     ), new_decode_caches
 
-  def decode(self, horizon: int, inputs, masks):
-    """Decodes the time series."""
+  def decode(self, horizon: int, inputs, masks, *, project_quantiles: bool = True):
+    """Decode with an optional continuous quantile spread from prefill."""
 
     with torch.no_grad():
       batch_size, context = inputs.shape[0], inputs.shape[1]
@@ -168,16 +173,19 @@ class TimesFM_2p5_200M_torch_module(nn.Module):
       normed_inputs = revin(patched_inputs, context_mu, context_sigma, reverse=False)
       normed_inputs = torch.where(patched_masks, 0.0, normed_inputs)
       (_, _, normed_outputs, normed_quantile_spread), decode_caches = self(
-        normed_inputs, patched_masks, decode_caches
+        normed_inputs, patched_masks, decode_caches,
+        project_quantiles=project_quantiles,
       )
       renormed_outputs = torch.reshape(
         revin(normed_outputs, context_mu, context_sigma, reverse=True),
         (batch_size, -1, self.o, self.q),
       )
-      renormed_quantile_spread = torch.reshape(
-        revin(normed_quantile_spread, context_mu, context_sigma, reverse=True),
-        (batch_size, -1, self.os, self.q),
-      )[:, -1, ...]
+      renormed_quantile_spread = None
+      if project_quantiles:
+        renormed_quantile_spread = torch.reshape(
+          revin(normed_quantile_spread, context_mu, context_sigma, reverse=True),
+          (batch_size, -1, self.os, self.q),
+        )[:, -1, ...]
 
       # Autogressive decode
       ar_outputs = []
@@ -202,8 +210,9 @@ class TimesFM_2p5_200M_torch_module(nn.Module):
         new_sigma = torch.stack(new_sigmas, dim=1)
 
         new_normed_input = revin(new_patched_input, new_mu, new_sigma, reverse=False)
+        # Only the prefill spread contributes to the final quantiles.
         (_, _, new_normed_output, _), decode_caches = self(
-          new_normed_input, new_mask, decode_caches
+          new_normed_input, new_mask, decode_caches, project_quantiles=False
         )
 
         new_renormed_output = torch.reshape(
@@ -460,7 +469,8 @@ class TimesFM_2p5_200M_torch(
         mu, sigma = None, None
 
       pf_outputs, quantile_spreads, ar_outputs = self.model.decode(
-        forecast_config.max_horizon, inputs, masks
+        forecast_config.max_horizon, inputs, masks,
+        project_quantiles=fc.use_continuous_quantile_head,
       )
       to_cat = [pf_outputs[:, -1, ...]]
       if ar_outputs is not None:
@@ -472,9 +482,11 @@ class TimesFM_2p5_200M_torch(
 
       if fc.force_flip_invariance:
         flipped_pf_outputs, flipped_quantile_spreads, flipped_ar_outputs = (
-          self.model.decode(forecast_config.max_horizon, -inputs, masks)
+          self.model.decode(
+            forecast_config.max_horizon, -inputs, masks,
+            project_quantiles=fc.use_continuous_quantile_head,
+          )
         )
-        flipped_quantile_spreads = flip_quantile_fn(flipped_quantile_spreads)
         flipped_pf_outputs = flip_quantile_fn(flipped_pf_outputs)
         to_cat = [flipped_pf_outputs[:, -1, ...]]
         if flipped_ar_outputs is not None:
@@ -483,7 +495,10 @@ class TimesFM_2p5_200M_torch(
           )
           to_cat.append(flipped_ar_outputs)
         flipped_full_forecast = torch.cat(to_cat, dim=1)
-        quantile_spreads = (quantile_spreads - flipped_quantile_spreads) / 2
+        if fc.use_continuous_quantile_head:
+          quantile_spreads = (
+            quantile_spreads - flip_quantile_fn(flipped_quantile_spreads)
+          ) / 2
         pf_outputs = (pf_outputs - flipped_pf_outputs) / 2
         full_forecast = (full_forecast - flipped_full_forecast) / 2
 
