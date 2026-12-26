@@ -171,11 +171,11 @@ class TimesFM_2p5:
       # padding to the caller's list.
       inputs = list(inputs) + [np.array([0.0] * 3)] * (self.global_batch_size - w)
 
-    output_points = []
-    output_quantiles = []
+    output_points = None
+    output_quantiles = None
     values = []
     masks = []
-    idx = 0
+    start = 0
     for each_input in inputs:
       value = linear_interpolation(strip_leading_nans(np.array(each_input)))
       if (w := len(value)) >= context:
@@ -186,18 +186,28 @@ class TimesFM_2p5:
         value = np.pad(value, (context - w, 0), "constant", constant_values=0.0)
       values.append(value)
       masks.append(mask)
-      idx += 1
-      if idx == self.global_batch_size:
-        idx = 0
+      if len(values) == self.global_batch_size:
         point_forecast, quantile_forecast = self.compiled_decode(horizon, values, masks)
-        output_points.append(point_forecast)
-        output_quantiles.append(quantile_forecast)
+        # Infer backcast length and selected quantiles from the first batch.
+        if output_points is None:
+          output_points = np.empty(
+            (num_inputs, *point_forecast.shape[1:]), dtype=point_forecast.dtype
+          )
+          output_quantiles = np.empty(
+            (num_inputs, *quantile_forecast.shape[1:]), dtype=quantile_forecast.dtype
+          )
+        stop = min(start + self.global_batch_size, num_inputs)
+        output_points[start:stop] = point_forecast[:stop - start]
+        output_quantiles[start:stop] = quantile_forecast[:stop - start]
+        # Views can keep the entire decoder output alive through the next call.
+        del point_forecast, quantile_forecast
+        start = stop
         values = []
         masks = []
 
-    output_points = np.concatenate(output_points, axis=0)
-    output_quantiles = np.concatenate(output_quantiles, axis=0)
-    return output_points[:num_inputs], output_quantiles[:num_inputs]
+    if output_points is None:
+      raise ValueError("Expected at least one input time series.")
+    return output_points, output_quantiles
 
   def forecast_with_covariates(
     self,
