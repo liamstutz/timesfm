@@ -81,3 +81,26 @@ def test_all_missing_column_is_rejected_before_forecast():
     forecast_csv.forecast_series(model, frame, ["sales", "empty"], 2)
 
   model.forecast.assert_not_called()
+
+
+@pytest.mark.parametrize(
+  "dates",
+  [
+    ["2026-01-01", "2026-01-02", "2026-01-03", None, None],
+    ["2026-01-01", None, "2026-01-03", None, "2026-01-05"],
+  ],
+)
+def test_incomplete_dates_keep_steps_without_guessing_timestamps(tmp_path, dates):
+  frame = pd.DataFrame({
+    "date": pd.to_datetime(dates),
+    "sales": [1.0, 2.0, 3.0, 4.0, 5.0],
+  })
+  results = forecast_csv.forecast_series(preprocessing_model(), frame, ["sales"], 2)
+  output_path = tmp_path / "forecast.csv"
+
+  forecast_csv.write_csv_output(results, str(output_path), frame, "date", 2)
+
+  exported = pd.read_csv(output_path)
+  assert "date" not in exported.columns
+  assert exported["step"].tolist() == [1, 2]
+  assert exported["forecast"].tolist() == results["sales"]["forecast"]

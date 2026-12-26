@@ -155,12 +155,13 @@ def write_csv_output(
     """Write forecast results to CSV."""
     rows = []
     for col, data in results.items():
-        # Try to generate future dates
+        # Missing timestamps still occupy forecast input steps. Dropping
+        # them can shift the last observation or change the inferred cadence.
         future_dates = list(range(1, horizon + 1))
-        if date_col and date_col in df.columns:
+        if date_col and date_col in df.columns and df[date_col].notna().all():
             try:
-                last_date = df[date_col].dropna().iloc[-1]
-                freq = pd.infer_freq(df[date_col].dropna())
+                last_date = df[date_col].iloc[-1]
+                freq = pd.infer_freq(df[date_col])
                 if freq:
                     future_dates = pd.date_range(
                         last_date, periods=horizon + 1, freq=freq
