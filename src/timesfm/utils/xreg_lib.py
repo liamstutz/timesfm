@@ -513,6 +513,10 @@ class BatchedInContextXRegLinear(BatchedInContextXRegBase):
     outputs = []
     outputs_context = []
 
+    # Transfer each flattened fit to the host once. Slicing a JAX array
+    # separately for every series dispatches a device operation per slice.
+    y_hat, y_hat_context = jax.device_get((y_hat, y_hat_context))
+
     # Reconstruct the ragged 2-dim batched forecasts from flattened linear fits.
     train_index, test_index = 0, 0
     for train_index_delta, test_index_delta in zip(self.train_lens, self.test_lens):

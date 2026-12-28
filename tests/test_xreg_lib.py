@@ -88,3 +88,44 @@ def test_fit_preserves_targets_without_predictors_when_subsampling(max_rows_per_
   np.testing.assert_array_equal(targets, [1.0, 2.0, 3.0, 0.0])
   assert x_train.shape == (4, 0)
   assert x_test.shape == (2, 0)
+
+
+@pytest.mark.parametrize("debug_info", [False, True])
+@pytest.mark.parametrize("max_rows_per_col", [0, 4])
+def test_fit_reconstructs_ragged_outputs(debug_info, max_rows_per_col):
+  # Exact affine relationship, with unequal lengths and an empty horizon.
+  train = [[0, 1, 2], [3, 4, 5, 6], [7, 8], [9, 10, 11, 12]]
+  test = [[13, 14], [], [15], [16, 17, 18]]
+  model = xreg_lib.BatchedInContextXRegLinear(
+    targets=[[2 * v + 3 for v in row] for row in train],
+    train_lens=[len(row) for row in train],
+    test_lens=[len(row) for row in test],
+    train_dynamic_numerical_covariates={"value": train},
+    test_dynamic_numerical_covariates={"value": test},
+  )
+  result = model.fit(
+    debug_info=debug_info,
+    max_rows_per_col=max_rows_per_col,
+    assert_covariates=True,
+    assert_covariate_shapes=True,
+  )
+  outputs = result[0] if debug_info else result
+  assert len(outputs) == len(test)
+  for output, values in zip(outputs, test):
+    assert isinstance(output, np.ndarray)
+    assert output.shape == (len(values),)
+    assert output.flags.writeable
+    np.testing.assert_allclose(output, [2 * v + 3 for v in values], atol=1e-4)
+  if debug_info:
+    context = result[1]
+    assert len(context) == len(train)
+    for output, values in zip(context, train):
+      assert isinstance(output, np.ndarray)
+      assert output.shape == (len(values),)
+      assert output.flags.writeable
+      np.testing.assert_allclose(output, [2 * v + 3 for v in values], atol=1e-4)
+
+  # The slices are independent writable arrays, not views into a shared buffer.
+  original = outputs[-1].copy()
+  outputs[0][:] = 0
+  np.testing.assert_array_equal(outputs[-1], original)
