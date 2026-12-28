@@ -1,6 +1,6 @@
 # TimesFM 2.5 bounded decoding on hourly transformer data
 
-This experiment isolates the [bounded-decoding patch](https://github.com/liamstutz/timesfm/commit/c4387360f8370d6c828a3a5309326104d0b69edf) against [upstream ea457bd1](https://github.com/google-research/timesfm/commit/ea457bd17a31c7df4d392ceef30bcb170ae1272a). The two source trees differ only in the PyTorch decoder. The patch avoids generating autoregressive patches beyond the requested horizon. Both versions compile a forecast configuration with a maximum of 1,024 steps and use the same pretrained TimesFM 2.5 200M checkpoint. PyTorch graph compilation is disabled.
+This experiment isolates the [bounded-decoding patch](https://github.com/liamstutz/timesfm/commit/c4387360f8370d6c828a3a5309326104d0b69edf) against [upstream ea457bd1](https://github.com/google-research/timesfm/commit/ea457bd17a31c7df4d392ceef30bcb170ae1272a). The two source trees differ only in the PyTorch decoder. The patch avoids generating autoregressive patches beyond the requested horizon. Both versions compile a forecast configuration with a maximum of 1,024 steps and use the same pretrained TimesFM 2.5 200M checkpoint. PyTorch graph compilation is disabled for the first experiment. A compiled CPU follow-up is included below.
 
 ## Results
 
@@ -46,6 +46,27 @@ HASHES
 OMP_NUM_THREADS=3 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES= python benchmarks/etth1_bounded_decode/benchmark_ett.py \
   --baseline baseline --candidate candidate --checkpoint weights \
   --data ETTh1.csv --output local_etth1_timings.csv
+```
+
+## Compiled CPU follow-up
+
+This follow-up turns on the model's default `torch.compile` backend. It uses one oil-temperature series, 512 context steps and a configured maximum of **512 steps** in both revisions. After three untimed warmups per version and horizon, eight paired forecasts alternate execution order. Cold compilation and model loading are outside the timed region. All 24 timed pairs returned exactly equal finite point and quantile arrays, with matching shapes and dtypes.
+
+| Forecast steps | Upstream ms | Patch ms | Speedup | Faster pairs |
+|---:|---:|---:|---:|---:|
+| 24 | 304.38 | 104.57 | 2.91× | 8/8 |
+| 129 | 330.93 | 176.87 | 1.87× | 8/8 |
+| 512 | 306.29 | 297.74 | 1.03× | 5/8 |
+
+The full 512-step control has the same number of autoregressive steps in both revisions. Its smaller difference should not be interpreted as a reliable speedup. These timings use a different maximum horizon from the eager experiment. They measure the effect of the patch within the compiled setting. [Raw compiled timings](paired_etth1_compiled.csv).
+
+After the same setup, run:
+
+```sh
+OMP_NUM_THREADS=3 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES= TORCHINDUCTOR_COMPILE_THREADS=2 \
+  python benchmarks/etth1_bounded_decode/benchmark_ett.py --compiled \
+  --baseline baseline --candidate candidate --checkpoint weights \
+  --data ETTh1.csv --output local_etth1_compiled.csv
 ```
 
 ## Regression checks

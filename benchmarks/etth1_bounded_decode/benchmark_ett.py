@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 
-def load_model(source, checkpoint):
+def load_model(source, checkpoint, torch_compile=False):
     # The source trees differ only in the PyTorch decoder module.
     for name in list(sys.modules):
         if name == "timesfm" or name.startswith("timesfm."):
@@ -21,7 +21,7 @@ def load_model(source, checkpoint):
         package = importlib.import_module("timesfm")
     finally:
         sys.path.pop(0)
-    model = package.TimesFM_2p5_200M_torch(torch_compile=False)
+    model = package.TimesFM_2p5_200M_torch(torch_compile=torch_compile)
     model.load_checkpoint(str(checkpoint))
     model.model.eval()
     if next(model.model.parameters()).device.type != "cpu":
@@ -56,26 +56,34 @@ def main():
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--pairs", type=int, default=8)
+    parser.add_argument("--compiled", action="store_true",
+                        help="Use torch.compile and run the single-series smoke workloads.")
     args = parser.parse_args()
     if args.pairs < 2:
         parser.error("--pairs must be at least 2")
     torch.set_num_threads(3)
     torch.set_num_interop_threads(1)
     torch.set_default_device("cpu")
-    packages_and_models = [load_model(p, args.checkpoint) for p in (args.baseline, args.candidate)]
+    packages_and_models = [
+        load_model(p, args.checkpoint, torch_compile=args.compiled)
+        for p in (args.baseline, args.candidate)
+    ]
     print(platform.machine(), platform.python_version(), np.__version__, torch.__version__, flush=True)
 
     fields = ["series", "context", "horizon", "pair", "start", "end", "first", "upstream_ms", "patch_ms"]
     with args.output.open("w", newline="", encoding="utf-8") as handle:
         out = csv.DictWriter(handle, fields)
         out.writeheader()
-        for columns, context in [(("OT",), 512), (("OT", "HUFL", "MUFL", "LUFL"), 2048)]:
+        workloads = [(("OT",), 512)]
+        if not args.compiled:
+            workloads.append((("OT", "HUFL", "MUFL", "LUFL"), 2048))
+        for columns, context in workloads:
             num_series = len(columns)
             times, data = read_data(args.data, columns)
             for package, model in packages_and_models:
                 model.compile(package.ForecastConfig(
                     max_context=context,
-                    max_horizon=1024,
+                    max_horizon=512 if args.compiled else 1024,
                     per_core_batch_size=num_series,
                     use_continuous_quantile_head=True,
                     normalize_inputs=True,
@@ -85,8 +93,9 @@ def main():
             def forecast(i, horizon, inputs):
                 return packages_and_models[i][1].forecast(horizon=horizon, inputs=inputs)
 
-            for horizon in (24, 168, 1024):
-                for warmup in range(2):
+            horizons = (24, 129, 512) if args.compiled else (24, 168, 1024)
+            for horizon in horizons:
+                for warmup in range(3 if args.compiled else 2):
                     end = len(times) - 48 * (warmup + 1)
                     inputs = list(data[:, end-context:end].copy())
                     check_equal(forecast(0, horizon, inputs), forecast(1, horizon, inputs))
