@@ -1,0 +1,13 @@
+Torch 2.8.0+cpu; JAX 0.7.2; NumPy 2.3.5; sklearn 1.8.0
+valid: timesfm + xreg; horizon=12; ridge=0.0; exact
+valid: timesfm + xreg; horizon=12; ridge=0.1; exact
+invalid: timesfm + xreg; horizon=12; extra silently ignored upstream; short raises IndexError upstream; both correctly rejected by patch
+valid: xreg + timesfm; horizon=12; ridge=0.0; exact
+valid: xreg + timesfm; horizon=12; ridge=0.1; exact
+invalid: xreg + timesfm; horizon=12; extra silently ignored upstream; short raises IndexError upstream; both correctly rejected by patch
+valid: timesfm + xreg; horizon=24; ridge=0.0; exact
+valid: timesfm + xreg; horizon=24; ridge=0.1; exact
+invalid: timesfm + xreg; horizon=24; extra silently ignored upstream; short raises IndexError upstream; both correctly rejected by patch
+valid: xreg + timesfm; horizon=24; ridge=0.0; exact
+valid: xreg + timesfm; horizon=24; ridge=0.1; exact
+invalid: xreg + timesfm; horizon=24; extra silently ignored upstream; short raises IndexError upstream; both correctly rejected by patch
