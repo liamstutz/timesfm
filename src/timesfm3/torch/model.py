@@ -192,7 +192,7 @@ class TimesFM3Torch(
     self,
     values: torch.Tensor,
     masks: torch.Tensor,
-    patch_is_target: torch.Tensor,
+    patch_is_target: torch.Tensor | None,
     freeze_after: int | None = None,
     patch_cpm_mask: torch.Tensor | None = None,
   ) -> tuple[
@@ -207,7 +207,7 @@ class TimesFM3Torch(
     Args:
       values: (b, v, n, p).
       masks: (b, v, n, p) bool. True=masked.
-      patch_is_target: (b, v, n) bool.
+      patch_is_target: (b, v, n) bool, or None if all patches are targets.
       freeze_after: Optional patch index after which running stats freeze.
       patch_cpm_mask: (b, n) bool or None. If given, target variates at True
         positions are additionally masked (used for horizon CPM masking).
@@ -230,30 +230,36 @@ class TimesFM3Torch(
     # Apply CPM mask: mask target variates at CPM positions.
     if patch_cpm_mask is not None:
       cpm_bvnp = patch_cpm_mask[:, None, :, None]  # (b, 1, n, 1)
-      cpm_target_only = cpm_bvnp & patch_is_target.unsqueeze(-1)
-      masks = masks | cpm_target_only
+      if patch_is_target is not None:
+        cpm_bvnp = cpm_bvnp & patch_is_target.unsqueeze(-1)
+      masks = masks | cpm_bvnp
 
     values_bvnp = util.revin(values, running_mean, running_std, reverse=False)
     values_bvnp = torch.where(masks, 0.0, values_bvnp)
 
-    # Roll values to get future covariate patches
-    values_fcov, wrap_mask = util.get_output_patch_via_roll(values, self.rolls)
-    values_fcov = util.revin(values_fcov, running_mean, running_std, reverse=False)
+    if patch_is_target is None:
+      # All future inputs would be masked. Expand constants until the cat
+      # instead of gathering and normalizing patches that will be discarded.
+      shape = (*values.shape[:-1], self.output_patch_len)
+      values_fcov = values_bvnp.new_zeros(()).expand(shape)
+      masks_fcov = masks.new_ones((), dtype=torch.float32).expand(shape)
+      resblock_input = torch.cat(
+        [values_bvnp, values_fcov, masks.float(), masks_fcov], dim=-1
+      )
+      patch_mask_bvn = masks.all(dim=3)
+    else:
+      values_fcov, wrap_mask = util.get_output_patch_via_roll(values, self.rolls)
+      values_fcov = util.revin(values_fcov, running_mean, running_std, reverse=False)
+      masks_fcov_raw, _ = util.get_output_patch_via_roll(masks, self.rolls)
+      masks_fcov = masks_fcov_raw | patch_is_target.unsqueeze(-1) | wrap_mask
+      values_fcov = torch.where(masks_fcov, 0.0, values_fcov)
 
-    # Roll the (CPM-modified) masks for future covariate masking.
-    masks_fcov_raw, _ = util.get_output_patch_via_roll(masks, self.rolls)
-    masks_fcov = masks_fcov_raw | patch_is_target.unsqueeze(-1) | wrap_mask
-    values_fcov = torch.where(masks_fcov, 0.0, values_fcov)
+      values_cat = torch.cat([values_bvnp, values_fcov], dim=-1)
+      masks_cat = torch.cat([masks, masks_fcov], dim=-1)
+      resblock_input = torch.cat([values_cat, masks_cat.float()], dim=-1)
+      patch_mask_bvn = masks_cat.all(dim=3)
 
-    values_cat = torch.cat([values_bvnp, values_fcov], dim=-1)
-    masks_cat = torch.cat([masks, masks_fcov], dim=-1)
-
-    resblock_input = torch.cat([values_cat, masks_cat.float()], dim=-1)
     resblock_output = self.pre_transformer_resblock(resblock_input)
-
-    # Patch mask: a patch is fully masked if ALL points are masked
-    patch_mask_bvn = masks_cat.all(dim=3)
-
     return (
       resblock_input,
       resblock_output,
@@ -273,7 +279,7 @@ class TimesFM3Torch(
 
     Args:
       inputs: Dictionary with keys: - "values": (b, v, n, p) float - "masks":
-        (b, v, n, p) bool - "patch_is_target": (b, v, n) bool
+        (b, v, n, p) bool - "patch_is_target": (b, v, n) bool or None for all targets.
       freeze_after: Optional patch index after which running stats freeze.
       patch_cpm_mask: (b, n) bool or None. Horizon CPM mask.
       return_aux_outputs: Whether to return auxiliary outputs.
@@ -577,12 +583,16 @@ class TimesFM3Torch(
     all_masks = torch.cat([ctx_masks, hor_masks], dim=-1)
 
     num_variates = all_vals.shape[1]
-    patch_is_target = torch.zeros(
-      (batch_size, num_variates, num_context_patches + num_horizon_patches),
-      dtype=torch.bool,
-      device=device,
-    )
-    patch_is_target[:, : num_target + num_past_only, :] = True
+    # Past-only covariates have the same future mask as targets. Use the
+    # known input layout so we never have to read a device flag back to Python.
+    patch_is_target = None
+    if past_future_covariates is not None:
+      patch_is_target = torch.zeros(
+        (batch_size, num_variates, num_context_patches + num_horizon_patches),
+        dtype=torch.bool,
+        device=device,
+      )
+      patch_is_target[:, : num_target + num_past_only, :] = True
 
     # Reshape values & masks to patched shape (b, v, n, p)
     values_bvnp = all_vals.reshape(batch_size, num_variates, -1, self.input_patch_len)

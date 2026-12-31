@@ -15,6 +15,7 @@
 """Tests for PyTorch TimesFM3Torch model."""
 
 import unittest
+from unittest import mock
 
 import torch
 
@@ -89,6 +90,26 @@ class TimesFM3TorchTest(unittest.TestCase):
     # Output shape: (b, v, horizon, num_quantiles) = (2, 1, 32, 3)
     self.assertEqual(out.shape, (b, v, horizon, 3))
     self.assertTrue(torch.isfinite(out).all().item())
+
+  def test_decode_skips_rolls_without_future_covariates(self):
+    target = torch.randn(2, 3, 32)
+    for past in (None, torch.randn(2, 1, 32)):
+      with (
+        self.subTest(past_only=past is not None),
+        mock.patch.object(
+          torch_model_lib.util,
+          "get_output_patch_via_roll",
+          wraps=torch_model_lib.util.get_output_patch_via_roll,
+        ) as roll,
+      ):
+        _, aux = self.model.decode(
+          target=target, horizon=16, past_only_covariates=past, return_aux_outputs=True
+        )
+        roll.assert_not_called()
+        values, masks = aux["__call__:resblock_input"].chunk(2, dim=-1)
+        p = self.model.input_patch_len
+        self.assertTrue((values[..., p:] == 0).all())
+        self.assertTrue((masks[..., p:] == 1).all())
 
   def test_decode_multivariate_with_covariates(self):
     b, v, context_len = 2, 3, 32
