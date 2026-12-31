@@ -263,21 +263,14 @@ class MultiHeadAttention(nn.Module):
       batch_size, n_patches, self.num_heads, self.head_dim
     )
 
-    if decode_cache is None:
-      num_front_masked = torch.sum(torch.cumprod(patch_mask.int(), dim=-1), dim=-1)
-      next_index = torch.zeros_like(num_front_masked, dtype=torch.int32)
-    else:
-      num_front_masked = decode_cache.num_front_masked
-      next_index = decode_cache.next_index
-
-    # Apply RoPE
+    # In a full sequence the default positions are identical for every
+    # example. Let RoPE broadcast its single position row across the batch.
     if self.rotary_position_embedding is not None:
-      if segment_pos is None:
+      position = segment_pos
+      if position is None and decode_cache is not None:
         position = torch.arange(n_patches, device=device, dtype=torch.int32).unsqueeze(
           0
-        ) + next_index.unsqueeze(-1)
-      else:
-        position = segment_pos
+        ) + decode_cache.next_index.unsqueeze(-1)
       query = self.rotary_position_embedding(query, position)
       key = self.rotary_position_embedding(key, position)
 
@@ -297,6 +290,8 @@ class MultiHeadAttention(nn.Module):
 
     if decode_cache is not None:
       # Cached decoding: update cache with new K, V
+      next_index = decode_cache.next_index
+      num_front_masked = decode_cache.num_front_masked
       cache_size = decode_cache.key.shape[1]
       if torch.all(next_index == next_index[0]):
         idx = next_index[0].item()
@@ -328,7 +323,7 @@ class MultiHeadAttention(nn.Module):
       # Training / full-sequence mode
       attn_mask = make_attn_mask(
         query_length=n_patches,
-        num_all_masked_kv=torch.zeros_like(num_front_masked),
+        num_all_masked_kv=torch.zeros(batch_size, dtype=torch.long, device=device),
         causal=self.causal_attention,
       )
       # Apply patch_mask to K/V positions

@@ -15,6 +15,7 @@
 """Tests for TimesFM3 PyTorch transformer layers."""
 
 import unittest
+from unittest import mock
 
 import torch
 
@@ -74,6 +75,32 @@ class RotaryEmbeddingTest(unittest.TestCase):
 
 
 class MultiHeadAttentionTest(unittest.TestCase):
+  def test_full_sequence_shares_default_rotary_positions(self):
+    mha = torch_trans.MultiHeadAttention(num_heads=2, in_features=16)
+    inputs = torch.randn(5, 8, 16)
+    mask = torch.arange(8)[None, :] < torch.arange(5)[:, None]
+    positions = torch.arange(8).expand(5, -1)
+    expected, _, expected_mask = mha(inputs, patch_mask=mask, segment_pos=positions)
+
+    with mock.patch.object(torch, "sin", wraps=torch.sin) as sine:
+      actual, _, actual_mask = mha(inputs, patch_mask=mask)
+
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(actual_mask, expected_mask)
+    # Both queries and keys should broadcast the same eight positions.
+    self.assertTrue(sine.called)
+    for call in sine.call_args_list:
+      self.assertEqual(call.args[0].shape, (1, 8, 1, 4))
+
+  def test_full_sequence_does_not_scan_for_cache_offsets(self):
+    mha = torch_trans.MultiHeadAttention(num_heads=2, in_features=16)
+    inputs = torch.randn(2, 4, 16)
+    mask = torch.tensor([[True, False, True, False], [False] * 4])
+    with mock.patch.object(torch, "cumprod", wraps=torch.cumprod) as scan:
+      _, _, attention_mask = mha(inputs, patch_mask=mask)
+    torch.testing.assert_close(attention_mask[:, 0, -1], ~mask)
+    scan.assert_not_called()
+
   def test_mha_forward_and_cache(self):
     mha = torch_trans.MultiHeadAttention(
       num_heads=4,
