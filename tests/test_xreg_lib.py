@@ -65,6 +65,37 @@ def test_fit_handles_single_category_without_intercept():
   np.testing.assert_array_equal(outputs, np.zeros((1, 2)))
 
 
+@pytest.mark.parametrize("debug_info", [False, True])
+@pytest.mark.parametrize("max_rows_per_col", [0, 2, 100])
+def test_fit_pads_full_context_only_when_needed(
+  monkeypatch, debug_info, max_rows_per_col
+):
+  model = xreg_lib.BatchedInContextXRegLinear(
+    targets=[[1.0, 3.0, 5.0], [7.0, 9.0, 11.0, 13.0]],
+    train_lens=[3, 4],
+    test_lens=[2, 1],
+    train_dynamic_numerical_covariates={"x": [[0, 1, 2], [3, 4, 5, 6]]},
+    test_dynamic_numerical_covariates={"x": [[7, 8], [9]]},
+  )
+  padded_shapes = []
+  pad = xreg_lib._to_padded_jax_array
+
+  def record_padding(values):
+    padded_shapes.append(values.shape)
+    return pad(values)
+
+  monkeypatch.setattr(xreg_lib, "_to_padded_jax_array", record_padding)
+  result = model.fit(debug_info=debug_info, max_rows_per_col=max_rows_per_col)
+  sampled = max_rows_per_col == 2
+  assert padded_shapes.count((7, 2)) == int(debug_info or not sampled)
+  if debug_info:
+    result, context, targets, x_train, _ = result
+    assert x_train.shape == (4 if sampled else 8, 2)
+    assert targets.shape == (x_train.shape[0],)
+    np.testing.assert_allclose(np.concatenate(context), np.arange(1, 14, 2), atol=1e-5)
+  np.testing.assert_allclose(np.concatenate(result), [15, 17, 19], atol=1e-5)
+
+
 @pytest.mark.parametrize("max_rows_per_col", [1, 10])
 def test_fit_preserves_targets_without_predictors_when_subsampling(max_rows_per_col):
   model = xreg_lib.BatchedInContextXRegLinear(

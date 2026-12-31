@@ -473,7 +473,7 @@ class BatchedInContextXRegLinear(BatchedInContextXRegBase):
       assert_covariate_shapes=assert_covariate_shapes,
     )
 
-    x_train = x_train_raw.copy()
+    x_train = x_train_raw
     if max_rows_per_col:
       nrows, ncols = x_train.shape
       if ncols > 0 and nrows > (w := ncols * max_rows_per_col):
@@ -495,7 +495,8 @@ class BatchedInContextXRegLinear(BatchedInContextXRegBase):
     # 1. Avoid moving data to accelarator memory.
     # 2. Avoid precision loss if any.
     with jax.default_device(device):
-      x_train_raw = _to_padded_jax_array(x_train_raw)
+      # Only a subsampled debug fit needs a second, full context matrix.
+      sampled = x_train is not x_train_raw
       x_train = _to_padded_jax_array(x_train)
       flat_targets = _to_padded_jax_array(flat_targets)
       x_test = _to_padded_jax_array(x_test)
@@ -508,7 +509,9 @@ class BatchedInContextXRegLinear(BatchedInContextXRegBase):
         @ flat_targets
       )
       y_hat = x_test @ beta_hat
-      y_hat_context = x_train_raw @ beta_hat if debug_info else None
+      if debug_info:
+        context = _to_padded_jax_array(x_train_raw) if sampled else x_train
+        y_hat_context = context @ beta_hat
 
     outputs = []
     outputs_context = []
