@@ -14,6 +14,8 @@
 
 """Tests for the XReg helpers."""
 
+import tracemalloc
+
 import numpy as np
 import pytest
 
@@ -21,6 +23,44 @@ pytest.importorskip("jax")
 pytest.importorskip("sklearn")
 
 from timesfm.utils import xreg_lib
+
+
+def test_unnest_numeric_arrays_bounds_temporary_memory():
+  # Leave room for the output and two extra copies, but not a Python
+  # list of boxed scalars. Do not reset a caller's active trace.
+  if tracemalloc.is_tracing():
+    pytest.skip("Allocation tracing already active")
+  data = np.arange(65536, dtype=np.float32)
+  rows = [data[:7], data[7:7], data[7::2], data[8::2]]
+  tracemalloc.start()
+  try:
+    result = xreg_lib._unnest(rows)
+    _, peak = tracemalloc.get_traced_memory()
+  finally:
+    tracemalloc.stop()
+
+  np.testing.assert_array_equal(result, np.concatenate(rows))
+  assert result.dtype == data.dtype
+  assert peak < 3 * data.nbytes
+
+
+@pytest.mark.parametrize(
+  "rows",
+  [
+    [],
+    [np.array([], dtype=np.int32)],
+    [np.arange(3, dtype=np.int32), np.array([], dtype=np.float64)],
+    [np.arange(2, dtype=np.float32), np.arange(3, dtype=np.float64)],
+    [np.array([1], dtype=t) for t in (np.int8, np.uint8, np.float16)],
+    [[1, 2], np.array([3, 4])],
+    [np.array(["abc", "d"], dtype="U8"), np.array(["e"])],
+  ],
+)
+def test_unnest_preserves_scalar_type_inference(rows):
+  expected = np.array([value for row in rows for value in row])
+  actual = xreg_lib._unnest(rows)
+  np.testing.assert_array_equal(actual, expected)
+  assert actual.dtype == expected.dtype
 
 
 @pytest.mark.parametrize(

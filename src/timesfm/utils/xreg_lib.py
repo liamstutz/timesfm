@@ -34,6 +34,21 @@ XRegMode = Literal["timesfm + xreg", "xreg + timesfm"]
 
 
 def _unnest(nested: Sequence[Sequence[Any]]) -> np.ndarray:
+  # Join numeric buffers directly instead of boxing every observation.
+  # Mixed dtypes can promote differently when joining whole arrays.
+  # Keep scalar inference for those, strings, and array subclasses.
+  if (
+    isinstance(nested, (list, tuple))
+    and all(
+      type(row) is np.ndarray
+      and row.ndim == 1
+      and row.dtype.kind in "biuf"
+      and row.dtype == nested[0].dtype
+      for row in nested
+    )
+    and any(row.size for row in nested)
+  ):
+    return np.concatenate(nested)
   return np.array(list(itertools.chain.from_iterable(nested)))
 
 
