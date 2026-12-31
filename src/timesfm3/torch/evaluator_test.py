@@ -293,6 +293,16 @@ class TimesFM3EvaluatorChunkingTest(unittest.TestCase):
     np.testing.assert_array_equal(outs[0].forecast[:, 0], np.arange(40))
     self._assert_within_variate_limit()
 
+  def test_partial_chunk_pads_from_prefix_without_tiling_full_context(self):
+    contexts = [_rows(95, _CONTEXT_LEN, offset=i) for i in (0, 100)]
+    with mock.patch.object(np, "tile", wraps=np.tile) as tile:
+      list(self.evaluator.predict_batch(contexts, horizon=_HORIZON))
+    tile.assert_not_called()
+    last = self.parent.call_args.kwargs["contexts"]
+    for padded, context in zip(last, contexts):
+      np.testing.assert_array_equal(padded[:-1], context[64:])
+      np.testing.assert_array_equal(padded[-1], context[0])
+
   def test_covariate_slots_are_reserved_before_chunking_targets(self):
     target = _rows(30, _CONTEXT_LEN)
     past_only = _rows(4, _CONTEXT_LEN, offset=100.0)

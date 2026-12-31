@@ -176,9 +176,12 @@ class TimesFM3Evaluator(TimesFM3Forecaster):
           pad_needed = targets_per_chunk - actual_chunk_size
           padded_inputs = []
           for inp, c_inp in zip(contexts_2d, chunk_inputs):
-            reps = math.ceil(pad_needed / inp.shape[0])
-            repeated = np.tile(inp, (reps, 1))[:pad_needed, :]
-            padded_inputs.append(np.concatenate([c_inp, repeated], axis=0))
+            # A single repetition with np.tile still copies the entire context.
+            padding = inp[:pad_needed]
+            if inp.shape[0] < pad_needed:
+              reps = math.ceil(pad_needed / inp.shape[0])
+              padding = np.tile(inp, (reps, 1))[:pad_needed]
+            padded_inputs.append(np.concatenate([c_inp, padding], axis=0))
           chunk_inputs = padded_inputs
         chunk_outs = list(
           super().predict_batch(
