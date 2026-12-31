@@ -293,65 +293,40 @@ def _build_parquet_buffer(
 ) -> io.BytesIO:
   """Serializes all batch series into an in-memory Parquet buffer."""
   pa, pq = _import_pyarrow()
-  has_future = bool(future_cols)
-  ts_id_chunks: list[np.ndarray] = []
-  step_chunks: list[np.ndarray] = []
-  target_chunks: list[list[np.ndarray]] = [[] for _ in target_cols]
-  past_chunks: list[list[np.ndarray]] = [[] for _ in past_cols]
-  future_chunks: list[list[np.ndarray]] = [[] for _ in future_cols]
+  # Fill the final contiguous columns in place. Retaining a padded copy
+  # per series until concatenation can nearly double staging memory.
+  extra = horizon if future_cols else 0
+  num_rows = sum(ctx.shape[1] + extra for ctx in contexts)
+  ids = np.empty(num_rows, dtype=np.int64)
+  steps = np.empty(num_rows, dtype=np.int64)
+  targets = np.empty((len(target_cols), num_rows), dtype=np.float64)
+  past = np.empty((len(past_cols), num_rows), dtype=np.float64)
+  future = np.empty((len(future_cols), num_rows), dtype=np.float64)
 
+  start = 0
   for sid, ctx in enumerate(contexts):
-    hist_len = ctx.shape[1]
-    total_len = hist_len + horizon if has_future else hist_len
-    ts_id_chunks.append(np.full(total_len, sid, dtype=np.int64))
-    step_chunks.append(np.arange(total_len, dtype=np.int64))
-
-    for r in range(len(target_cols)):
-      col = ctx[r]
-      if has_future:
-        col = np.concatenate([col, np.full(horizon, np.nan, dtype=np.float64)])
-      target_chunks[r].append(col)
-
-    po = past_covs[sid]
-    for r in range(len(past_cols)):
+    split = start + ctx.shape[1]
+    end = split + extra
+    ids[start:end] = sid
+    steps[start:end] = np.arange(end - start)
+    targets[:, start:split] = ctx
+    if past_cols:
+      po = past_covs[sid]
       assert po is not None
-      col = po[r]
-      if has_future:
-        col = np.concatenate([col, np.full(horizon, np.nan, dtype=np.float64)])
-      past_chunks[r].append(col)
-
-    pf = future_covs[sid]
-    for r in range(len(future_cols)):
+      past[:, start:split] = po
+    if future_cols:
+      pf = future_covs[sid]
       assert pf is not None
-      future_chunks[r].append(pf[r])
+      future[:, start:end] = pf
+      targets[:, split:end] = np.nan
+      past[:, split:end] = np.nan
+    start = end
 
   # from_pandas=True converts np.nan into Parquet null (BigQuery SQL NULL).
-  arrays: list[Any] = [
-    pa.array(np.concatenate(ts_id_chunks), type=pa.int64()),
-    pa.array(np.concatenate(step_chunks), type=pa.int64()),
-  ]
-  names = ["ts_id", "step"]
-  for r, name in enumerate(target_cols):
-    arrays.append(
-      pa.array(
-        np.concatenate(target_chunks[r]), type=pa.float64(), from_pandas=True
-      )
-    )
-    names.append(name)
-  for r, name in enumerate(past_cols):
-    arrays.append(
-      pa.array(
-        np.concatenate(past_chunks[r]), type=pa.float64(), from_pandas=True
-      )
-    )
-    names.append(name)
-  for r, name in enumerate(future_cols):
-    arrays.append(
-      pa.array(
-        np.concatenate(future_chunks[r]), type=pa.float64(), from_pandas=True
-      )
-    )
-    names.append(name)
+  arrays = [pa.array(ids), pa.array(steps)]
+  for columns in (targets, past, future):
+    arrays.extend(pa.array(col, from_pandas=True) for col in columns)
+  names = ["ts_id", "step", *target_cols, *past_cols, *future_cols]
 
   buf = io.BytesIO()
   pq.write_table(pa.Table.from_arrays(arrays, names=names), buf)

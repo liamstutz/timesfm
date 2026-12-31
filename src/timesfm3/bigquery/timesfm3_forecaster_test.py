@@ -618,6 +618,30 @@ class TimesFM3BigQueryForecasterTest(unittest.TestCase):
     self.assertEqual(table["past_cov_0"].to_pylist(), [10.0, 20.0, 30.0, None, None])
     self.assertEqual(table["future_cov_0"].to_pylist(), [0.0, 1.0, 0.0, 1.0, 0.0])
 
+  @unittest.skipUnless(_HAS_PYARROW, "pyarrow is not installed")
+  def test_ragged_parquet_batch_writes_directly_to_columns(self):
+    import pyarrow.parquet as pq
+
+    contexts = [np.arange(3.0)[None, :], np.arange(5.0)[None, ::-1]]
+    past = [ctx + 10 for ctx in contexts]
+    future = [np.arange(5.0)[None, :], np.arange(7.0)[None, :]]
+    with mock.patch.object(bq_mod, "np", wraps=np) as arrays:
+      arrays.int64 = np.int64
+      arrays.float64 = np.float64
+      arrays.nan = np.nan
+      buf = bq_mod._build_parquet_buffer(
+        contexts, past, future, 2, ["y"], ["past"], ["future"]
+      )
+    arrays.concatenate.assert_not_called()
+    table = pq.read_table(buf)
+    self.assertEqual(table["ts_id"].to_pylist(), [0] * 5 + [1] * 7)
+    self.assertEqual(table["step"].to_pylist(), [*range(5), *range(7)])
+    self.assertEqual(
+      table["y"].to_pylist(), [0, 1, 2, None, None, 4, 3, 2, 1, 0, None, None]
+    )
+    self.assertEqual(table["past"].null_count, 4)
+    self.assertEqual(table["future"].to_pylist(), [*range(5), *range(7)])
+
   def test_input_and_config_validation(self):
     with self.assertRaises(ValueError):
       TimesFM3Forecaster(confidence_level=1.0, client=_FakeClient())
