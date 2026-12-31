@@ -460,6 +460,47 @@ class TimesFM3BigQueryForecasterTest(unittest.TestCase):
     self.assertIn("(0, 3, NULL, 40.0)", sql)
     self.assertNotIn("99.0", sql)
 
+  def test_series_error_stops_paging_and_cleans_up(self):
+    def rows():
+      yield {"ts_id": 1, "ai_forecast_status": "bad series"}
+      self.fail("Fetched another page after a forecast error")
+
+    client = _FakeClient(rows_by_call=[rows()])
+    forecaster = TimesFM3Forecaster(client=client, inline_max_bytes=1)
+    table = _FakeTableRef(_FakeDatasetRef("test-project", "scratch"), "batch")
+    with (
+      mock.patch.object(forecaster, "_upload_temp_table", return_value=table),
+      self.assertRaisesRegex(RuntimeError, "'load'.*bad series"),
+    ):
+      forecaster.predict(
+        np.arange(5.0), horizon=2, ts_id="load", use_symmetric_averaging=True
+      )
+    self.assertEqual(client.deleted_tables, [(table, True)])
+
+  def test_streamed_rows_preserve_series_order_and_nulls(self):
+    def rows():
+      yield {"ts_id": 0, "ai_forecast_status": "", "time_series_type": "history"}
+      for step in (1, 2):
+        for sid in (1, 0):
+          yield from _univariate_rows(sid, [10 * sid + step], [None], [20])
+
+    client = _FakeClient(rows_by_call=[rows()])
+    forecaster = TimesFM3Forecaster(client=client)
+    a, b = forecaster.predict_batch([np.arange(5.0), np.arange(6.0)], horizon=2)
+    np.testing.assert_array_equal(a.forecast, [1, 2])
+    np.testing.assert_array_equal(b.forecast, [11, 12])
+    np.testing.assert_array_equal(b.prediction_interval_lower_bound, [np.nan, np.nan])
+
+  def test_streamed_row_count_mismatch(self):
+    for count in (0, 1, 4):
+      with self.subTest(count=count):
+        values = list(range(count))
+        rows = _univariate_rows(0, values, values, values)
+        client = _FakeClient(rows_by_call=[iter(rows)])
+        forecaster = TimesFM3Forecaster(client=client)
+        with self.assertRaisesRegex(RuntimeError, f"Expected 2 .*'load', got {count}"):
+          forecaster.predict(np.arange(5.0), horizon=2, ts_id="load")
+
   def test_soft_error_raises_runtime_error_with_series_label(self):
     rows = [
       {

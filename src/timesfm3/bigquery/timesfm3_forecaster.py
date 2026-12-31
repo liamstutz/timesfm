@@ -441,6 +441,55 @@ def _build_forecast_sql(
   )
 
 
+def _read_forecast_rows(
+  rows: Iterator[Any],
+  *,
+  num_sent: int,
+  target_cols: Sequence[str],
+  horizon: int,
+  original_ts_ids: Sequence[str | None],
+  symmetric: bool,
+) -> np.ndarray:
+  """Copy each result page into the output without retaining earlier rows."""
+
+  def display_name(sid: int) -> str:
+    index = sid // 2 if symmetric else sid
+    label = original_ts_ids[index]
+    return repr(label) if label is not None else f"index {index}"
+
+  outputs = np.empty((num_sent, len(target_cols), horizon, 3), dtype=np.float64)
+  fields = [(f"{col}_lb", f"{col}_value", f"{col}_ub") for col in target_cols]
+  counts = [0] * num_sent
+  for row in rows:
+    sid = int(row["ts_id"])
+    if sid < 0 or sid >= num_sent:
+      raise RuntimeError(f"Unexpected ts_id {sid} in AI.FORECAST output.")
+    status = row["ai_forecast_status"]
+    if status:
+      raise RuntimeError(
+        f"BigQuery AI.FORECAST failed for series {display_name(sid)}: {status}"
+      )
+    if row["time_series_type"] == "history":
+      continue
+    step = counts[sid]
+    counts[sid] += 1
+    if step >= horizon:
+      # Keep counting to report the actual number of rows below.
+      continue
+    for r, (lower, value, upper) in enumerate(fields):
+      lb, val, ub = row[lower], row[value], row[upper]
+      outputs[sid, r, step, 0] = np.nan if lb is None else float(lb)
+      outputs[sid, r, step, 1] = np.nan if val is None else float(val)
+      outputs[sid, r, step, 2] = np.nan if ub is None else float(ub)
+
+  for sid, count in enumerate(counts):
+    if count != horizon:
+      raise RuntimeError(
+        f"Expected {horizon} forecast rows for series {display_name(sid)}, got {count}."
+      )
+  return outputs
+
+
 class TimesFM3Forecaster:
   """TimesFM 3.0 forecaster backed by BigQuery ``AI.FORECAST``.
 
@@ -983,7 +1032,14 @@ class TimesFM3Forecaster:
         future_cols=future_cols,
       )
       query_job = self._client.query(sql, location=self.location)
-      rows = list(query_job.result(timeout=self.query_timeout))
+      return _read_forecast_rows(
+        iter(query_job.result(timeout=self.query_timeout)),
+        num_sent=len(contexts),
+        target_cols=target_cols,
+        horizon=horizon,
+        original_ts_ids=original_ts_ids,
+        symmetric=symmetric,
+      )
     finally:
       if temp_table_ref is not None:
         try:
@@ -994,41 +1050,3 @@ class TimesFM3Forecaster:
             temp_table_ref,
             exc,
           )
-
-    num_sent = len(contexts)
-    grouped: list[list[Any]] = [[] for _ in range(num_sent)]
-    for row in rows:
-      sid = int(row["ts_id"])
-      if sid < 0 or sid >= num_sent:
-        raise RuntimeError(f"Unexpected ts_id {sid} in AI.FORECAST output.")
-      status = row["ai_forecast_status"]
-      if status:
-        orig_idx = sid // 2 if symmetric else sid
-        label = original_ts_ids[orig_idx]
-        display = f"{label!r}" if label is not None else f"index {orig_idx}"
-        raise RuntimeError(
-          f"BigQuery AI.FORECAST failed for series {display}: {status}"
-        )
-      if row["time_series_type"] == "history":
-        continue
-      grouped[sid].append(row)
-
-    outputs = np.empty((num_sent, num_targets, horizon, 3), dtype=np.float64)
-    for sid, series_rows in enumerate(grouped):
-      if len(series_rows) != horizon:
-        orig_idx = sid // 2 if symmetric else sid
-        label = original_ts_ids[orig_idx]
-        display = f"{label!r}" if label is not None else f"index {orig_idx}"
-        raise RuntimeError(
-          f"Expected {horizon} forecast rows for series {display}, "
-          f"got {len(series_rows)}."
-        )
-      for step, row in enumerate(series_rows):
-        for r, col in enumerate(target_cols):
-          lb = row[f"{col}_lb"]
-          val = row[f"{col}_value"]
-          ub = row[f"{col}_ub"]
-          outputs[sid, r, step, 0] = np.nan if lb is None else float(lb)
-          outputs[sid, r, step, 1] = np.nan if val is None else float(val)
-          outputs[sid, r, step, 2] = np.nan if ub is None else float(ub)
-    return outputs
