@@ -355,6 +355,42 @@ class TimesFM3ForecasterCovariateWindowTest(unittest.TestCase):
     forecaster.device = torch.device("cpu")
     return forecaster
 
+  def test_symmetric_queries_share_histories_until_formatting(self):
+    forecaster = self._forecaster()
+    ctx = np.arange(100, dtype=np.float32)
+    future = np.arange(105, dtype=np.float32)
+    original_format = timesfm3_forecaster._Query.format
+    queries = []
+
+    def record(query, length):
+      queries.append(query)
+      return original_format(query, length)
+
+    with mock.patch.object(timesfm3_forecaster._Query, "format", record):
+      list(
+        forecaster.predict_batch(
+          contexts=[ctx],
+          horizon=5,
+          past_only_covariates=[ctx + 1],
+          past_future_covariates=[future],
+          use_symmetric_averaging=True,
+          padding_mode="edge",
+        )
+      )
+    self.assertEqual(len(queries), 2)
+    call = forecaster.model.calls[0]
+    for field, expected in (
+      ("targets", ctx[-16:]),
+      ("past_only_covariates", ctx[-16:] + 1),
+      ("past_future_covariates", np.pad(future[-21:], (0, 3), mode="edge")),
+    ):
+      with self.subTest(field=field):
+        actual = call["target" if field == "targets" else field]
+        np.testing.assert_array_equal(actual[:, 0], [expected, -expected])
+        self.assertTrue(
+          np.shares_memory(getattr(queries[0], field), getattr(queries[1], field))
+        )
+
   def test_truncated_context_keeps_covariate_window_aligned(self):
     # horizon=5 is not a multiple of output_patch_length=8, and the context
     # (40) exceeds the model context (16), so the query is truncated.

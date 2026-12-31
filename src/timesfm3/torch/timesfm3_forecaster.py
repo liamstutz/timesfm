@@ -197,6 +197,8 @@ class _Query:
   past_only_covariates: np.ndarray | None = None
   past_future_covariates: np.ndarray | None = None
 
+  negate: bool = False
+
   @property
   def context_length(self) -> int:
     return self.targets.shape[-1]
@@ -239,7 +241,16 @@ class _Query:
         past_future_covariates = past_future_covariates[
           :, -(context_len + future_len) :
         ]
-    elif self.context_length < context_len:
+
+    # Negate only the visible window, before adding zero padding.
+    if self.negate:
+      targets = -targets
+      if past_only_covariates is not None:
+        past_only_covariates = -past_only_covariates
+      if past_future_covariates is not None:
+        past_future_covariates = -past_future_covariates
+
+    if self.context_length < context_len:
       pad_len = context_len - self.context_length
       targets = np.pad(
         targets,
@@ -641,23 +652,6 @@ class TimesFM3Forecaster:
       for ctx in contexts_2d:
         znorm_per_example.append([(0.0, 1.0) for _ in range(ctx.shape[0])])
 
-    if use_symmetric_averaging:
-      sym_contexts: list[np.ndarray] = []
-      sym_po: list[np.ndarray | None] = []
-      sym_pf: list[np.ndarray | None] = []
-      for idx, ctx in enumerate(contexts_2d):
-        sym_contexts.append(ctx)
-        sym_contexts.append(-ctx)
-        po_val = po_2d[idx]
-        sym_po.append(po_val)
-        sym_po.append(None if po_val is None else -po_val)
-        pf_val = pf_2d[idx]
-        sym_pf.append(pf_val)
-        sym_pf.append(None if pf_val is None else -pf_val)
-      contexts_2d = sym_contexts
-      po_2d = sym_po
-      pf_2d = sym_pf
-
     if padding_mode == "edge":
       pad_len = global_horizon - horizon
       if pad_len > 0:
@@ -670,14 +664,15 @@ class TimesFM3Forecaster:
 
     queries: list[_Query] = []
     for idx, ctx in enumerate(contexts_2d):
-      queries.append(
-        _Query(
-          horizon=global_horizon,
-          targets=ctx,
-          past_only_covariates=po_2d[idx],
-          past_future_covariates=pf_2d[idx],
-        )
+      query = _Query(
+        horizon=global_horizon,
+        targets=ctx,
+        past_only_covariates=po_2d[idx],
+        past_future_covariates=pf_2d[idx],
       )
+      queries.append(query)
+      if use_symmetric_averaging:
+        queries.append(dataclasses.replace(query, negate=True))
 
     if not queries:
       for i in range(num_original_ts):
