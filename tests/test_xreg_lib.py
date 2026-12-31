@@ -88,3 +88,26 @@ def test_fit_preserves_targets_without_predictors_when_subsampling(max_rows_per_
   np.testing.assert_array_equal(targets, [1.0, 2.0, 3.0, 0.0])
   assert x_train.shape == (4, 0)
   assert x_test.shape == (2, 0)
+
+
+@pytest.mark.parametrize("drop", ["first", None])
+def test_static_categories_preserve_columns_for_empty_horizons(drop):
+  model = xreg_lib.BatchedInContextXRegLinear(
+    targets=[[1.0, 2.0], [3.0]],
+    train_lens=[2, 1],
+    test_lens=[0, 0],
+    static_numerical_covariates={"capacity": [2.0, 4.0]},
+    static_categorical_covariates={"region": ["west", "east"]},
+  )
+
+  _, train, test = model.create_covariate_matrix(
+    one_hot_encoder_drop=drop,
+    use_intercept=True,
+    assert_covariates=True,
+    assert_covariate_shapes=True,
+  )
+
+  width = 3 if drop == "first" else 4
+  assert train.shape == (3, width)
+  assert test.shape == (0, width)
+  np.testing.assert_array_equal(train[:, -1], [1.0, 1.0, 0.0])

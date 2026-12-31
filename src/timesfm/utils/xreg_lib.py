@@ -402,8 +402,9 @@ class BatchedInContextXRegBase:
 
     for covs in self.static_categorical_covariates.values():
       ohe = one_hot_encoder.fit_transform(np.array(covs)[:, np.newaxis])
-      x_train.append(_repeat(ohe, self.train_lens))
-      x_test.append(_repeat(ohe, self.test_lens))
+      # Repeat rows directly so even an empty split retains its encoded width.
+      x_train.append(np.repeat(ohe, self.train_lens, axis=0))
+      x_test.append(np.repeat(ohe, self.test_lens, axis=0))
 
     x_train = np.concatenate(x_train, axis=1)
     x_test = np.concatenate(x_test, axis=1)
