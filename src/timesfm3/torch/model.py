@@ -439,7 +439,6 @@ class TimesFM3Torch(
       )
       num_horizon_patches = num_forecast_patches + self.rolls - 1
       padded_horizon = num_horizon_patches * self.input_patch_len
-      hor_padding = padded_horizon - horizon
     else:
       hor_padding = (-horizon) % self.output_patch_len
       padded_horizon = horizon + hor_padding
@@ -523,30 +522,17 @@ class TimesFM3Torch(
 
     ctx_vals = torch.where(ctx_masks, 0.0, ctx_vals)
 
-    all_hor_vals = [
-      torch.zeros(batch_size, num_target, padded_horizon, device=device),
-      torch.zeros(batch_size, num_past_only, padded_horizon, device=device),
-    ]
-    all_hor_masks = [
-      torch.ones(
-        batch_size,
-        num_target,
-        padded_horizon,
-        dtype=torch.bool,
-        device=device,
-      ),
-      torch.ones(
-        batch_size,
-        num_past_only,
-        padded_horizon,
-        dtype=torch.bool,
-        device=device,
-      ),
-    ]
+    # Build the masked horizon directly in the final inputs. Match the
+    # promotion from concatenating context with default floating-point zeros.
+    dtype = torch.promote_types(ctx_vals.dtype, torch.get_default_dtype())
+    all_vals = torch.empty(
+      (*ctx_vals.shape[:-1], context + padded_horizon), dtype=dtype, device=device
+    )
+    all_vals[..., :context] = ctx_vals
+    all_vals[..., context:] = 0
+    all_masks = torch.nn.functional.pad(ctx_masks, (0, padded_horizon), value=True)
 
     if past_future_covariates is not None:
-      if past_future_mask is None:
-        past_future_mask = torch.zeros_like(past_future_covariates, dtype=torch.bool)
       pf_future_vals = past_future_covariates[..., context : context + horizon]
       pf_future_masks = past_future_mask[..., context : context + horizon]
       if self.use_linear_detrending:
@@ -562,19 +548,10 @@ class TimesFM3Torch(
           apply_detrend_pf, pf_future_vals - pf_trend_hor, pf_future_vals
         )
       pf_future_vals = torch.where(pf_future_masks, 0.0, pf_future_vals)
-      if hor_padding > 0:
-        pf_future_vals = torch.nn.functional.pad(pf_future_vals, (0, hor_padding))
-        pf_future_masks = torch.nn.functional.pad(
-          pf_future_masks, (0, hor_padding), value=True
-        )
-      all_hor_vals.append(pf_future_vals)
-      all_hor_masks.append(pf_future_masks)
-
-    hor_vals = torch.cat(all_hor_vals, dim=1)
-    hor_masks = torch.cat(all_hor_masks, dim=1)
-
-    all_vals = torch.cat([ctx_vals, hor_vals], dim=-1)
-    all_masks = torch.cat([ctx_masks, hor_masks], dim=-1)
+      future_rows = slice(num_target + num_past_only, None)
+      future_steps = slice(context, context + horizon)
+      all_vals[:, future_rows, future_steps] = pf_future_vals
+      all_masks[:, future_rows, future_steps] = pf_future_masks
 
     num_variates = all_vals.shape[1]
     patch_is_target = torch.zeros(

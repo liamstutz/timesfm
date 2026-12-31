@@ -15,6 +15,7 @@
 """Tests for PyTorch TimesFM3Torch model."""
 
 import unittest
+from unittest import mock
 
 import torch
 
@@ -109,6 +110,47 @@ class TimesFM3TorchTest(unittest.TestCase):
     # Total variates: 3 targets + 3 past_only + 3 past_future = 9
     self.assertEqual(out.shape, (b, 9, horizon, 3))
     self.assertTrue(torch.isfinite(out).all().item())
+
+  def test_decode_builds_horizon_in_final_inputs(self):
+    self.model.use_linear_detrending = False
+    target = torch.ones(2, 2, 17)
+    past = torch.ones(2, 1, 17)
+    future = torch.arange(36.0).expand(2, 1, -1)
+    missing = torch.zeros_like(future, dtype=torch.bool)
+    missing[..., -1] = True
+
+    for with_future in (False, True):
+      with self.subTest(with_future=with_future):
+        with (
+          mock.patch.object(self.model, "forward", wraps=self.model.forward) as call,
+          mock.patch.object(torch, "cat", wraps=torch.cat) as cat,
+        ):
+          self.model.decode(
+            target=target,
+            past_only_covariates=past,
+            past_future_covariates=future if with_future else None,
+            past_future_mask=missing if with_future else None,
+            horizon=19,
+          )
+
+        inputs = call.call_args.args[0]
+        values = inputs["values"].flatten(-2)
+        masks = inputs["masks"].flatten(-2)
+        self.assertEqual(values.shape, (2, 4 if with_future else 3, 48))
+        self.assertTrue(masks[..., :7].all())
+        self.assertTrue(masks[:, :3, 24:].all())
+        self.assertTrue((values[:, :3, 24:] == 0).all())
+        if with_future:
+          torch.testing.assert_close(values[:, 3, 24:42], future[:, 0, 17:35])
+          self.assertFalse(masks[:, 3, 24:42].any())
+          self.assertTrue(masks[:, 3, 42:].all())
+          self.assertTrue((values[:, 3, 42:] == 0).all())
+
+        # Avoid materializing separate full horizon buffers to append to context.
+        for op in cat.call_args_list:
+          if op.kwargs.get("dim") == -1:
+            for part in op.args[0]:
+              self.assertNotEqual(part.shape, values[..., 24:].shape)
 
   def test_save_and_from_pretrained(self):
     import json
