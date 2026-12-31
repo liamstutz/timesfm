@@ -15,6 +15,7 @@
 """Tests for TimesFM3 PyTorch transformer layers."""
 
 import unittest
+from unittest import mock
 
 import torch
 
@@ -104,6 +105,29 @@ class MultiHeadAttentionTest(unittest.TestCase):
     self.assertEqual(out_step.shape, (b, 1, d))
     self.assertIsNotNone(updated_cache)
     self.assertEqual(updated_cache.next_index[0].item(), 1)
+
+  def test_mha_shares_attention_mask_across_heads(self):
+    inputs = torch.randn(2, 6, 32)
+    segments = torch.tensor([[0, 0, 0, 1, 1, 1], [0, 0, 1, 1, 1, 1]])
+    for sdpa in (True, False):
+      mha = torch_trans.MultiHeadAttention(
+        num_heads=4, in_features=32, use_sdpa=sdpa, causal_attention=True
+      )
+      # Both paths can materialize a floating-point bias from this mask.
+      # Check the shape at conversion, not just the returned boolean mask.
+      module, name = (
+        (torch.nn.functional, "scaled_dot_product_attention")
+        if sdpa
+        else (torch, "where")
+      )
+      with (
+        self.subTest(sdpa=sdpa),
+        mock.patch.object(module, name, wraps=getattr(module, name)) as op,
+      ):
+        _, _, mask = mha(inputs, segment_ids=segments)
+        applied = op.call_args.kwargs["attn_mask"] if sdpa else op.call_args.args[0]
+        self.assertEqual(applied.shape, (2, 1, 6, 6))
+        torch.testing.assert_close(applied, mask)
 
   def test_mha_low_precision(self):
     for dtype in (torch.bfloat16, torch.float16):

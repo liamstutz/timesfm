@@ -342,6 +342,8 @@ class MultiHeadAttention(nn.Module):
     key = key.transpose(1, 2)
     value = value.transpose(1, 2)
 
+    # Keep the singleton head dimension through bias conversion. Expanding
+    # first can allocate a separate floating-point mask for every head.
     if self.use_sdpa:
       # --- F.scaled_dot_product_attention path (PyTorch >= 2.1) ---
       # SDPA computes: softmax(Q @ K^T * scale) @ V.
@@ -357,7 +359,7 @@ class MultiHeadAttention(nn.Module):
         query,
         key,
         value,
-        attn_mask=attn_mask.expand(-1, self.num_heads, -1, -1),
+        attn_mask=attn_mask,
         scale=attn_scale,
       )
     else:
@@ -365,7 +367,7 @@ class MultiHeadAttention(nn.Module):
       # Convert mask: True=attend -> 0.0, False=mask -> -1e9 (matching Flax
       # MEA bias).
       float_mask = torch.where(
-        attn_mask.expand(-1, self.num_heads, -1, -1),
+        attn_mask,
         torch.tensor(0.0, device=device),
         torch.tensor(-1e9, device=device),
       )
