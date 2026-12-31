@@ -80,6 +80,24 @@ class TimesFM3TorchTest(unittest.TestCase):
     # Shape: (b, v, n, output_patch_len, num_quantiles) = (2, 3, 4, 16, 3)
     self.assertEqual(out["logits"].shape, (b, v, n, 16, 3))
 
+  def test_collect_attention_masks_only_for_aux_outputs(self):
+    target = torch.randn(2, 1, 32)
+    mask_counts = []
+
+    def count_masks(module, inputs, output):
+      mask_counts.append(len(output[2]))
+
+    stack = self.model.transformer_stack
+    with stack.register_forward_hook(count_masks):
+      forecast = self.model.decode(target=target, horizon=16)
+      with_aux, aux = self.model.decode(
+        target=target, horizon=16, return_aux_outputs=True
+      )
+
+    self.assertEqual(mask_counts, [0, len(stack.layers)])
+    self.assertEqual(len(aux["__call__:seq_attn_mask"]), len(stack.layers))
+    torch.testing.assert_close(forecast, with_aux)
+
   def test_decode_univariate(self):
     b, v, context_len = 2, 1, 32
     target = torch.randn(b, v, context_len)

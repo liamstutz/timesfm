@@ -318,6 +318,7 @@ class TimesFM3Torch(
     transformer_output, _, seq_attn_mask = self.transformer_stack(
       transformer_input,
       effective_patch_mask,
+      collect_attn_masks=return_aux_outputs,
     )
 
     # Output head

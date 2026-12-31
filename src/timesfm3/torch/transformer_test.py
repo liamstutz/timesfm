@@ -284,7 +284,8 @@ class StackedMixingTransformerTest(unittest.TestCase):
     inputs = torch.randn(b, v, n, d)
     patch_mask = torch.zeros(b, v, n, dtype=torch.bool)
 
-    out, _, _ = stack(inputs, patch_mask=patch_mask)
+    out, _, masks = stack(inputs, patch_mask=patch_mask)
+    self.assertEqual(len(masks), stack_cfg.num_layers)
     self.assertEqual(out.shape, (b, v, n, d))
 
 

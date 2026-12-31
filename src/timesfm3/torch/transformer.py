@@ -598,6 +598,8 @@ class StackedMixingTransformer(nn.Module):
     segment_pos: torch.Tensor | None = None,
     decode_cache: list[util.DecodeCache] | None = None,
     var_segment_pos: torch.Tensor | None = None,
+    *,
+    collect_attn_masks: bool = True,
   ) -> tuple[torch.Tensor, list[util.DecodeCache] | None, list[torch.Tensor]]:
     """Forward pass through all layers.
 
@@ -608,6 +610,8 @@ class StackedMixingTransformer(nn.Module):
       segment_pos: Shape (b, n). Optional.
       decode_cache: List of DecodeCache (one per layer), or None.
       var_segment_pos: Shape (b*n, v). Optional.
+      collect_attn_masks: Return each layer's sequence mask. If False,
+        return an empty list to avoid retaining all quadratic masks.
 
     Returns:
       (output_embeddings, updated_caches, attn_masks).
@@ -629,6 +633,8 @@ class StackedMixingTransformer(nn.Module):
         var_segment_pos,
       )
       new_caches.append(layer_cache)
-      attn_masks.append(layer_mask)
+      if collect_attn_masks:
+        attn_masks.append(layer_mask)
+      del layer_mask
 
     return output, new_caches, attn_masks
