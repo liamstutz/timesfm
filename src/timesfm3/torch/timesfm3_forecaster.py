@@ -145,21 +145,19 @@ def linear_interpolation(arr: np.ndarray) -> np.ndarray:
     return arr
 
   result = arr2d.copy()
-  for r in range(result.shape[0]):
-    if np.any(nan_mask[r]):
-      row = result[r]
-      valid_mask = ~nan_mask[r]
-      nan_indices = nan_mask[r].nonzero()[0]
-      non_nan_indices = valid_mask.nonzero()[0]
-      non_nan_values = row[valid_mask]
-      try:
-        row[nan_mask[r]] = np.interp(nan_indices, non_nan_indices, non_nan_values)
-      except ValueError:
-        if non_nan_values.size > 0:
-          mu = np.nanmean(row)
-        else:
-          mu = 0.0
-        row[nan_mask[r]] = mu
+  for r in np.flatnonzero(nan_mask.any(axis=1)):
+    row = result[r]
+    missing = nan_mask[r]
+    # Only observations bordering a gap affect its interpolation. Leave the
+    # endpoints eligible so leading and trailing gaps use constant extension.
+    keep = ~missing
+    keep[1:-1] &= missing[:-2] | missing[2:]
+    anchors = np.flatnonzero(keep)
+    if not anchors.size:
+      row.fill(0.0)
+      continue
+    indices = np.flatnonzero(missing)
+    row[indices] = np.interp(indices, anchors, row[anchors])
 
   return result[0] if was_1d else result
 

@@ -73,6 +73,31 @@ class TimesFM3ForecasterTest(unittest.TestCase):
     res = timesfm3_forecaster.linear_interpolation(arr)
     np.testing.assert_array_equal(res, np.array([0.0, 0.0, 0.0]))
 
+  def test_linear_interpolation_sparse_gaps(self):
+    expected = np.arange(4096, dtype=np.float32)
+    arr = expected.copy()
+    arr[100:104] = np.nan
+    arr[3000] = np.nan
+    with mock.patch.object(np, "interp", wraps=np.interp) as interp:
+      result = timesfm3_forecaster.linear_interpolation(arr)
+    np.testing.assert_array_equal(result, expected)
+    self.assertEqual(result.dtype, arr.dtype)
+    self.assertTrue(np.isnan(arr[100]))
+    # Two neighbors per gap, plus at most the two series endpoints.
+    self.assertLessEqual(interp.call_args.args[1].size, 6)
+
+  def test_linear_interpolation_mixed_rows(self):
+    arr = np.array([
+      [np.nan, 2.0, np.nan, 8.0, np.nan],
+      [np.nan, np.nan, 3.0, np.nan, np.nan],
+      [1.0, 2.0, 3.0, 4.0, 5.0],
+      [np.nan] * 5,
+    ])
+    result = timesfm3_forecaster.linear_interpolation(arr)
+    np.testing.assert_array_equal(
+      result, [[2, 2, 5, 8, 8], [3] * 5, [1, 2, 3, 4, 5], [0] * 5]
+    )
+
   def test_znorm_stats(self):
     arr = np.array([1.0, 2.0, 3.0])
     mu, sigma = timesfm3_forecaster._znorm_stats(arr)
